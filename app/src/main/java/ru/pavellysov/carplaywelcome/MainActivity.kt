@@ -41,6 +41,25 @@ class MainActivity : Activity() {
         root.addView(label("AI イゴール", 28, Color.WHITE, true))
         root.addView(label("Голосовой ассистент магнитолы", 14, MUTED), margin(top = 2, bottom = 18))
 
+        val wide = resources.configuration.screenWidthDp >= 700
+        val columns = LinearLayout(this).apply {
+            orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            gravity = Gravity.TOP
+        }
+        val settingsColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val audioColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (wide) {
+            columns.addView(settingsColumn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+            columns.addView(audioColumn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(6) })
+        } else {
+            columns.addView(settingsColumn, margin())
+            columns.addView(audioColumn, margin())
+        }
+        root.addView(columns, LinearLayout.LayoutParams(
+            if (wide) minOf(dp(1000), dp(resources.configuration.screenWidthDp - 32)) else LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { gravity = Gravity.CENTER_HORIZONTAL })
+
         val mode = Switch(this).apply {
             isChecked = prefs.getBoolean(KEY_BLUETOOTH_MODE, true)
             setTextColor(BLACK)
@@ -51,9 +70,15 @@ class MainActivity : Activity() {
         val delay = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, (1..5).map { "$it мин." })
             setSelection(prefs.getInt(KEY_DELAY_MINUTES, 1) - 1)
-            onItemSelectedListener = simpleSelection { position -> prefs.edit().putInt(KEY_DELAY_MINUTES, position + 1).apply() }
+            onItemSelectedListener = simpleSelection { position ->
+                val minutes = position + 1
+                if (prefs.getInt(KEY_DELAY_MINUTES, 1) != minutes) {
+                    prefs.edit().putInt(KEY_DELAY_MINUTES, minutes).apply()
+                    WelcomeService.start(this@MainActivity)
+                }
+            }
         }
-        root.addView(card(ORANGE) {
+        settingsColumn.addView(card(ORANGE) {
             addView(label("СЦЕНАРИЙ ЗАПУСКА", 11, Color.rgb(92, 43, 8), true))
             addView(mode, margin(top = 8))
             addView(modeSubtitle, margin(top = 2, bottom = 12))
@@ -68,8 +93,10 @@ class MainActivity : Activity() {
         deviceSpinner = Spinner(this).apply {
             onItemSelectedListener = simpleSelection { position ->
                 devices.getOrNull(position)?.let {
-                    prefs.edit().putString(KEY_BLUETOOTH_ADDRESS, it.address).apply()
-                    WelcomeService.start(this@MainActivity)
+                    if (prefs.getString(KEY_BLUETOOTH_ADDRESS, null) != it.address) {
+                        prefs.edit().putString(KEY_BLUETOOTH_ADDRESS, it.address).apply()
+                        WelcomeService.start(this@MainActivity)
+                    }
                 }
             }
         }
@@ -80,18 +107,18 @@ class MainActivity : Activity() {
             addView(deviceSpinner, margin(top = 8))
             addView(action("Обновить список устройств", Color.TRANSPARENT, BLACK) { loadDevices() }, margin(top = 4))
         }
-        root.addView(bluetoothCard, margin(bottom = 10))
+        settingsColumn.addView(bluetoothCard, margin(bottom = 10))
 
-        root.addView(card(CYAN) {
+        audioColumn.addView(card(CYAN) {
             addView(label("АУДИО-СЦЕНАРИИ", 11, Color.rgb(44, 83, 86), true))
             addView(label("Утро • день • вечер • ночь", 18, BLACK, true), margin(top = 7))
             addView(label("Приветствия, Bluetooth и 37 диагностических сообщений", 13, Color.rgb(30, 63, 67)), margin(top = 4))
         }, margin(bottom = 10))
 
-        root.addView(action("▶  Проверить фразу для текущего времени", GREEN, Color.WHITE) {
+        audioColumn.addView(action("▶  Проверить фразу для текущего времени", GREEN, Color.WHITE) {
             WelcomeService.start(this@MainActivity, WelcomeService.ACTION_TEST)
         }, margin(bottom = 10))
-        root.addView(action("Проверить предупреждение о перегреве", DARK, Color.WHITE) {
+        audioColumn.addView(action("Проверить предупреждение о перегреве", DARK, Color.WHITE) {
             WelcomeService.startDiagnostic(this@MainActivity, DiagnosticEvent.ENGINE_OVERHEAT)
         }, margin(bottom = 10))
         val diagnosticScenario = Spinner(this).apply {
@@ -101,7 +128,7 @@ class MainActivity : Activity() {
                 DiagnosticEvent.values().map { "[${it.severity}] ${it.sound.rawName}" }
             )
         }
-        root.addView(card(CYAN) {
+        audioColumn.addView(card(CYAN) {
             addView(label("ТЕСТ ДИАГНОСТИКИ", 11, Color.rgb(44, 83, 86), true))
             addView(label("Выберите и прослушайте любую локальную дорожку", 15, BLACK, true), margin(top = 7, bottom = 8))
             addView(diagnosticScenario)
@@ -109,7 +136,7 @@ class MainActivity : Activity() {
                 WelcomeService.startDiagnostic(this@MainActivity, DiagnosticEvent.values()[diagnosticScenario.selectedItemPosition])
             }, margin(top = 4))
         }, margin(bottom = 10))
-        root.addView(action("Разрешить ожидание звонка и уведомления", DARK, Color.WHITE) {
+        settingsColumn.addView(action("Разрешить ожидание звонка и уведомления", DARK, Color.WHITE) {
             val permissions = mutableListOf(Manifest.permission.READ_PHONE_STATE)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) permissions += Manifest.permission.POST_NOTIFICATIONS
             requestPermissions(permissions.toTypedArray(), PHONE_REQUEST)
@@ -119,8 +146,8 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(12), dp(14), dp(12))
             background = rounded(DARK)
         }
-        root.addView(label("ЖУРНАЛ", 11, MUTED, true), margin(top = 4, bottom = 5))
-        root.addView(logView)
+        settingsColumn.addView(label("ЖУРНАЛ", 11, MUTED, true), margin(top = 4, bottom = 5))
+        settingsColumn.addView(logView)
 
         fun refreshMode() {
             val bluetooth = mode.isChecked
