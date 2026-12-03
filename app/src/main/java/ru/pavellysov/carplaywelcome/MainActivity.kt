@@ -38,6 +38,11 @@ class MainActivity : Activity() {
     private lateinit var modeSubtitle: TextView
     private lateinit var bluetoothPermission: Button
     private lateinit var bluetoothStatus: TextView
+    private lateinit var updateStatus: TextView
+    private lateinit var updateButton: Button
+    private lateinit var checkButton: Button
+    private var availableUpdate: UpdateInfo? = null
+    private var updateBusy = false
     private var devices: List<BluetoothDevice> = emptyList()
     private val connectedAddresses = mutableSetOf<String>()
     private var profileGeneration = 0
@@ -68,10 +73,11 @@ class MainActivity : Activity() {
         val settingsColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val audioColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val logColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val updateColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val pages = listOf(settingsColumn, audioColumn, logColumn)
+        val pages = listOf(settingsColumn, audioColumn, logColumn, updateColumn)
         val tabButtons = mutableListOf<Button>()
-        listOf("Настройки", "Проверка", "Журнал").forEachIndexed { index, title ->
+        listOf("Настройки", "Проверка", "Журнал", "Обновления").forEachIndexed { index, title ->
             val button = action(title, DARK, Color.WHITE) {
                 pages.forEachIndexed { pageIndex, page -> page.visibility = if (index == pageIndex) View.VISIBLE else View.GONE }
                 tabButtons.forEachIndexed { buttonIndex, tab ->
@@ -189,6 +195,15 @@ class MainActivity : Activity() {
         logColumn.addView(label("ЖУРНАЛ", 15, MUTED, true), margin(top = 4, bottom = 5))
         logColumn.addView(logView)
 
+        updateStatus = label(if (BuildConfig.UPDATE_URL.isBlank()) "Адрес сервера обновлений не настроен" else "Проверка ещё не выполнялась", 14, Color.WHITE)
+        checkButton = action("Проверить обновления", DARK, Color.WHITE) { checkUpdates() }
+        updateButton = action("Скачать и установить", GREEN, Color.WHITE) { installUpdate() }.apply { visibility = View.GONE }
+        updateColumn.addView(label("Установлена версия ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", 15, Color.WHITE, true), margin(bottom = 10))
+        updateColumn.addView(updateStatus, margin(bottom = 10))
+        updateColumn.addView(checkButton, margin(bottom = 10))
+        updateColumn.addView(updateButton)
+        checkButton.isEnabled = BuildConfig.UPDATE_URL.isNotBlank()
+
         fun refreshMode() {
             val bluetooth = mode.isChecked
             mode.text = if (bluetooth) "Запуск по Bluetooth" else "После включения магнитолы"
@@ -207,6 +222,65 @@ class MainActivity : Activity() {
         registerReceiver(bluetoothReceiver, filter)
         refreshMode()
         loadDevices()
+        if (BuildConfig.UPDATE_URL.isNotBlank() && System.currentTimeMillis() - prefs.getLong("last_update_check", 0) >= 24 * 60 * 60 * 1000L) checkUpdates()
+    }
+
+    private fun checkUpdates() {
+        if (updateBusy) return
+        updateBusy = true
+        checkButton.isEnabled = false
+        updateButton.visibility = View.GONE
+        availableUpdate = null
+        updateStatus.text = "Проверяем обновления…"
+        preferences(this).edit().putLong("last_update_check", System.currentTimeMillis()).apply()
+        Thread {
+            val result = runCatching { Updates.check() }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                updateBusy = false
+                checkButton.isEnabled = true
+                result.onSuccess { update ->
+                    if (update.versionCode > BuildConfig.VERSION_CODE) {
+                        availableUpdate = update
+                        updateStatus.text = "Доступна версия ${update.versionName}\n${update.description}"
+                        updateButton.visibility = View.VISIBLE
+                    } else updateStatus.text = "Установлена актуальная версия"
+                }.onFailure { updateStatus.text = "Не удалось проверить обновления. Проверьте сеть и повторите попытку." }
+            }
+        }.start()
+    }
+
+    private fun installUpdate() {
+        val update = availableUpdate ?: return
+        if (updateBusy) return
+        if (!packageManager.canRequestPackageInstalls()) {
+            updateStatus.text = "Разрешите установку из этого источника, затем нажмите кнопку ещё раз."
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            return
+        }
+        updateBusy = true
+        checkButton.isEnabled = false
+        updateButton.isEnabled = false
+        updateStatus.text = "Загружаем и проверяем APK…"
+        Thread {
+            val result = runCatching { Updates.download(applicationContext, update) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                updateBusy = false
+                checkButton.isEnabled = true
+                updateButton.isEnabled = true
+                result.onSuccess {
+                    updateStatus.text = "Подтвердите установку в системном установщике"
+                    val uri = Uri.parse("content://$packageName.updates/update.apk")
+                    val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    try { startActivity(intent) } catch (_: Exception) { updateStatus.text = "Не удалось открыть системный установщик" }
+                }.onFailure { error ->
+                    updateStatus.text = error.message?.takeIf { it.startsWith("Подпись") || it.startsWith("Контрольная") || it.startsWith("Пакет") }
+                        ?: "Не удалось скачать или проверить APK. Повторите попытку."
+                }
+            }
+        }.start()
     }
 
     override fun onResume() {
