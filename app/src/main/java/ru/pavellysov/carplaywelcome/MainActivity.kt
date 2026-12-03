@@ -4,14 +4,25 @@ import android.Manifest
 import android.app.Activity
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothProfile
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.net.Uri
+import android.provider.Settings
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
@@ -25,7 +36,16 @@ class MainActivity : Activity() {
     private lateinit var deviceSpinner: Spinner
     private lateinit var bluetoothCard: LinearLayout
     private lateinit var modeSubtitle: TextView
+    private lateinit var bluetoothPermission: Button
+    private lateinit var bluetoothStatus: TextView
     private var devices: List<BluetoothDevice> = emptyList()
+    private val connectedAddresses = mutableSetOf<String>()
+    private var profileGeneration = 0
+    private var profilesChecked = 0
+    private var profileCheckTimedOut = false
+    private val bluetoothReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) { loadDevices() }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,39 +56,57 @@ class MainActivity : Activity() {
             setBackgroundColor(BLACK)
             setPadding(dp(16), dp(18), dp(16), dp(24))
         }
-        val scroll = ScrollView(this).apply { addView(root) }
+        val scroll = ScrollView(this).apply { isFillViewport = true; setBackgroundColor(BLACK); addView(root) }
 
         root.addView(label("AI イゴール", 28, Color.WHITE, true))
         root.addView(label("Голосовой ассистент магнитолы", 14, MUTED), margin(top = 2, bottom = 18))
 
-        val wide = resources.configuration.screenWidthDp >= 700
         val columns = LinearLayout(this).apply {
-            orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.TOP
         }
         val settingsColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val audioColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        if (wide) {
-            columns.addView(settingsColumn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
-            columns.addView(audioColumn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(6) })
-        } else {
-            columns.addView(settingsColumn, margin())
-            columns.addView(audioColumn, margin())
+        val logColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val pages = listOf(settingsColumn, audioColumn, logColumn)
+        val tabButtons = mutableListOf<Button>()
+        listOf("Настройки", "Проверка", "Журнал").forEachIndexed { index, title ->
+            val button = action(title, DARK, Color.WHITE) {
+                pages.forEachIndexed { pageIndex, page -> page.visibility = if (index == pageIndex) View.VISIBLE else View.GONE }
+                tabButtons.forEachIndexed { buttonIndex, tab ->
+                    tab.background = rounded(if (index == buttonIndex) ORANGE else DARK)
+                    tab.setTextColor(if (index == buttonIndex) BLACK else Color.WHITE)
+                    tab.isSelected = index == buttonIndex
+                }
+                if (index == 2) logView.text = preferences(this).getString(KEY_LOG, "")?.ifBlank { "Пока нет событий" }
+                scroll.smoothScrollTo(0, 0)
+            }
+            if (index == 0) { button.background = rounded(ORANGE); button.setTextColor(BLACK); button.isSelected = true }
+            tabButtons.add(button)
+            tabs.addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
         }
+        root.addView(tabs, margin(bottom = 14))
+        pages.forEachIndexed { index, page -> columns.addView(page, margin()); page.visibility = if (index == 0) View.VISIBLE else View.GONE }
         root.addView(columns, LinearLayout.LayoutParams(
-            if (wide) minOf(dp(1000), dp(resources.configuration.screenWidthDp - 32)) else LinearLayout.LayoutParams.MATCH_PARENT,
+            minOf(dp(850), dp(resources.configuration.screenWidthDp - 32)),
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { gravity = Gravity.CENTER_HORIZONTAL })
 
         val mode = Switch(this).apply {
             isChecked = prefs.getBoolean(KEY_BLUETOOTH_MODE, true)
+            thumbTintList = ColorStateList.valueOf(Color.WHITE)
+            trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(Color.rgb(0, 82, 57), Color.rgb(75, 38, 20))
+            )
             setTextColor(BLACK)
-            textSize = 17f
+            textSize = 21f
             typeface = Typeface.DEFAULT_BOLD
         }
         modeSubtitle = label("", 13, Color.rgb(77, 38, 8))
         val delay = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, (1..5).map { "$it мин." })
+            adapter = spinnerAdapter((1..5).map { "$it мин." })
             setSelection(prefs.getInt(KEY_DELAY_MINUTES, 1) - 1)
             onItemSelectedListener = simpleSelection { position ->
                 val minutes = position + 1
@@ -86,9 +124,12 @@ class MainActivity : Activity() {
             addView(delay, margin(top = 4))
         }, margin(bottom = 10))
 
-        val bluetoothPermission = action("Разрешить Bluetooth", YELLOW, BLACK) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), BLUETOOTH_REQUEST)
-            else loadDevices()
+        bluetoothPermission = action("Разрешить Bluetooth", DARK, Color.WHITE) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (preferences(this).getBoolean("bluetooth_denied", false) && !shouldShowRequestPermissionRationale(Manifest.permission.BLUETOOTH_CONNECT)) {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                } else requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), BLUETOOTH_REQUEST)
+            }
         }
         deviceSpinner = Spinner(this).apply {
             onItemSelectedListener = simpleSelection { position ->
@@ -97,14 +138,17 @@ class MainActivity : Activity() {
                         prefs.edit().putString(KEY_BLUETOOTH_ADDRESS, it.address).apply()
                         WelcomeService.start(this@MainActivity)
                     }
+                    updateBluetoothStatus()
                 }
             }
         }
+        bluetoothStatus = label("", 15, BLACK, true)
         bluetoothCard = card(YELLOW) {
             addView(label("BLUETOOTH", 11, Color.rgb(91, 73, 0), true))
             addView(label("Выберите телефон для отслеживания подключения", 15, BLACK, true), margin(top = 7, bottom = 8))
             addView(bluetoothPermission)
             addView(deviceSpinner, margin(top = 8))
+            addView(bluetoothStatus, margin(top = 8))
             addView(action("Обновить список устройств", Color.TRANSPARENT, BLACK) { loadDevices() }, margin(top = 4))
         }
         settingsColumn.addView(bluetoothCard, margin(bottom = 10))
@@ -122,11 +166,7 @@ class MainActivity : Activity() {
             WelcomeService.startDiagnostic(this@MainActivity, DiagnosticEvent.ENGINE_OVERHEAT)
         }, margin(bottom = 10))
         val diagnosticScenario = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@MainActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                DiagnosticEvent.values().map { "[${it.severity}] ${it.sound.rawName}" }
-            )
+            adapter = spinnerAdapter(DiagnosticEvent.values().map { "[${it.severity}] ${it.sound.rawName}" })
         }
         audioColumn.addView(card(CYAN) {
             addView(label("ТЕСТ ДИАГНОСТИКИ", 11, Color.rgb(44, 83, 86), true))
@@ -146,8 +186,8 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(12), dp(14), dp(12))
             background = rounded(DARK)
         }
-        settingsColumn.addView(label("ЖУРНАЛ", 11, MUTED, true), margin(top = 4, bottom = 5))
-        settingsColumn.addView(logView)
+        logColumn.addView(label("ЖУРНАЛ", 15, MUTED, true), margin(top = 4, bottom = 5))
+        logColumn.addView(logView)
 
         fun refreshMode() {
             val bluetooth = mode.isChecked
@@ -159,41 +199,118 @@ class MainActivity : Activity() {
         }
         mode.setOnCheckedChangeListener { _, _ -> refreshMode() }
         setContentView(scroll)
+        val filter = IntentFilter().apply {
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+        }
+        registerReceiver(bluetoothReceiver, filter)
         refreshMode()
         loadDevices()
     }
 
     override fun onResume() {
         super.onResume()
-        logView.text = preferences(this).getString(KEY_LOG, "Пока нет событий")
+        logView.text = preferences(this).getString(KEY_LOG, "")?.ifBlank { "Пока нет событий" }
+        loadDevices()
+    }
+
+    override fun onDestroy() {
+        profileGeneration++
+        unregisterReceiver(bluetoothReceiver)
+        super.onDestroy()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == BLUETOOTH_REQUEST) loadDevices()
+        if (requestCode == BLUETOOTH_REQUEST) {
+            preferences(this).edit().putBoolean("bluetooth_denied", grantResults.isEmpty() || grantResults[0] != PackageManager.PERMISSION_GRANTED).apply()
+            loadDevices()
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) WelcomeService.start(this)
+        }
     }
 
     private fun loadDevices() {
+        profileGeneration++
+        val generation = profileGeneration
+        connectedAddresses.clear()
+        profilesChecked = 0
+        profileCheckTimedOut = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            deviceSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("Разрешите Bluetooth"))
+            devices = emptyList()
+            bluetoothPermission.visibility = View.VISIBLE
+            bluetoothPermission.text = if (preferences(this).getBoolean("bluetooth_denied", false) && !shouldShowRequestPermissionRationale(Manifest.permission.BLUETOOTH_CONNECT)) "Открыть разрешения приложения" else "Разрешить Bluetooth"
+            deviceSpinner.visibility = View.GONE
+            bluetoothStatus.text = "Для выбора телефона разрешите доступ к устройствам поблизости"
+            deviceSpinner.adapter = spinnerAdapter(listOf("Разрешите Bluetooth"))
             return
         }
-        devices = BluetoothAdapter.getDefaultAdapter()?.bondedDevices?.sortedBy { it.name ?: it.address }.orEmpty()
+        bluetoothPermission.visibility = View.GONE
+        deviceSpinner.visibility = View.VISIBLE
+        val adapter = BluetoothAdapter.getDefaultAdapter()
+        if (adapter == null || !adapter.isEnabled) {
+            devices = emptyList()
+            deviceSpinner.adapter = spinnerAdapter(listOf("Bluetooth выключен или недоступен"))
+            bluetoothStatus.text = "Включите Bluetooth в настройках магнитолы"
+            return
+        }
+        devices = adapter.bondedDevices?.sortedBy { it.name ?: it.address }.orEmpty()
         val labels = devices.map { "${it.name ?: "Без имени"} (${it.address})" }.ifEmpty { listOf("Нет сопряжённых устройств") }
-        deviceSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
+        deviceSpinner.adapter = spinnerAdapter(labels)
         val selected = preferences(this).getString(KEY_BLUETOOTH_ADDRESS, null)
         deviceSpinner.setSelection(devices.indexOfFirst { it.address == selected }.coerceAtLeast(0))
+        updateBluetoothStatus()
+        for (profile in listOf(BluetoothProfile.HEADSET, BluetoothProfile.A2DP)) {
+            adapter.getProfileProxy(this, object : BluetoothProfile.ServiceListener {
+                override fun onServiceConnected(type: Int, proxy: BluetoothProfile) {
+                    if (generation == profileGeneration && !isFinishing && !isDestroyed) {
+                        try {
+                            connectedAddresses.addAll(proxy.connectedDevices.map { it.address })
+                            profilesChecked++
+                            updateBluetoothStatus()
+                        } catch (_: SecurityException) { bluetoothStatus.text = "Нет доступа к состоянию Bluetooth" }
+                    }
+                    adapter.closeProfileProxy(type, proxy)
+                }
+                override fun onServiceDisconnected(type: Int) = Unit
+            }, profile)
+        }
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (generation == profileGeneration && !isFinishing && !isDestroyed && profilesChecked < 2) {
+                profileCheckTimedOut = true
+                updateBluetoothStatus()
+            }
+        }, 3000)
+    }
+
+    private fun updateBluetoothStatus() {
+        val device = devices.getOrNull(deviceSpinner.selectedItemPosition)
+        bluetoothStatus.text = when {
+            device == null -> "Сопрягите телефон в настройках Bluetooth магнитолы"
+            device.address in connectedAddresses -> "${device.name ?: "Устройство"}: подключено"
+            profilesChecked >= 2 -> "${device.name ?: "Устройство"}: не подключено по проверенным профилям"
+            profileCheckTimedOut -> "${device.name ?: "Устройство"}: состояние недоступно"
+            else -> "Проверяем состояние: ${device.name ?: "устройство"}"
+        }
     }
 
     private fun action(text: String, color: Int, textColor: Int, onClick: () -> Unit) = Button(this).apply {
         this.text = text
         isAllCaps = false
         setTextColor(textColor)
-        textSize = 15f
+        textSize = 19f
         gravity = Gravity.START or Gravity.CENTER_VERTICAL
         background = rounded(color)
         setPadding(dp(16), dp(10), dp(16), dp(10))
         setOnClickListener { onClick() }
+    }
+
+    private fun spinnerAdapter(items: List<String>) = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, items) {
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+            super.getView(position, convertView, parent).also { (it as TextView).apply { setTextColor(BLACK); textSize = 19f } }
+
+        override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View =
+            super.getDropDownView(position, convertView, parent).also { (it as TextView).textSize = 19f }
     }
 
     private fun card(color: Int, content: LinearLayout.() -> Unit) = LinearLayout(this).apply {
@@ -205,7 +322,7 @@ class MainActivity : Activity() {
 
     private fun label(text: String, size: Int, color: Int, bold: Boolean = false) = TextView(this).apply {
         this.text = text
-        textSize = size.toFloat()
+        textSize = (size + 4).toFloat()
         setTextColor(color)
         if (bold) typeface = Typeface.DEFAULT_BOLD
     }
