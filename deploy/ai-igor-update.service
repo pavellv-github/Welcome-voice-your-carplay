@@ -1,0 +1,17 @@
+[Unit]
+Description=Pull and publish AI Igor update
+Requires=ai-igor-http.service
+After=network-online.target ai-igor-http.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ai-igor
+Group=ai-igor
+EnvironmentFile=/etc/ai-igor/updates.env
+ExecStart=/usr/bin/python3 /opt/ai-igor/update.py update
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/ai-igor
