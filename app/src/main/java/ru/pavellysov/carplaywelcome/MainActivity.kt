@@ -2,15 +2,7 @@ package ru.pavellysov.carplaywelcome
 
 import android.Manifest
 import android.app.Activity
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothProfile
-import android.content.BroadcastReceiver
-import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.content.pm.PackageManager
-import android.content.res.ColorStateList
 import android.net.Uri
 import android.provider.Settings
 import android.graphics.Color
@@ -18,8 +10,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -28,29 +18,15 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
-import android.widget.Switch
 import android.widget.TextView
 
 class MainActivity : Activity() {
     private lateinit var logView: TextView
-    private lateinit var deviceSpinner: Spinner
-    private lateinit var bluetoothCard: LinearLayout
-    private lateinit var modeSubtitle: TextView
-    private lateinit var bluetoothPermission: Button
-    private lateinit var bluetoothStatus: TextView
     private lateinit var updateStatus: TextView
     private lateinit var updateButton: Button
     private lateinit var checkButton: Button
     private var availableUpdate: UpdateInfo? = null
     private var updateBusy = false
-    private var devices: List<BluetoothDevice> = emptyList()
-    private val connectedAddresses = mutableSetOf<String>()
-    private var profileGeneration = 0
-    private var profilesChecked = 0
-    private var profileCheckTimedOut = false
-    private val bluetoothReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) { loadDevices() }
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,18 +75,6 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { gravity = Gravity.CENTER_HORIZONTAL })
 
-        val mode = Switch(this).apply {
-            isChecked = prefs.getBoolean(KEY_BLUETOOTH_MODE, true)
-            thumbTintList = ColorStateList.valueOf(Color.WHITE)
-            trackTintList = ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(Color.rgb(0, 82, 57), Color.rgb(75, 38, 20))
-            )
-            setTextColor(BLACK)
-            textSize = 21f
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        modeSubtitle = label("", 13, Color.rgb(77, 38, 8))
         val delay = Spinner(this).apply {
             adapter = spinnerAdapter((1..5).map { "$it мин." })
             setSelection(prefs.getInt(KEY_DELAY_MINUTES, 1) - 1)
@@ -118,51 +82,22 @@ class MainActivity : Activity() {
                 val minutes = position + 1
                 if (prefs.getInt(KEY_DELAY_MINUTES, 1) != minutes) {
                     prefs.edit().putInt(KEY_DELAY_MINUTES, minutes).apply()
-                    WelcomeService.start(this@MainActivity)
+                    WelcomeService.start(this@MainActivity, WelcomeService.ACTION_DELAY_CHANGED)
                 }
             }
         }
         settingsColumn.addView(card(ORANGE) {
             addView(label("СЦЕНАРИЙ ЗАПУСКА", 11, Color.rgb(92, 43, 8), true))
-            addView(mode, margin(top = 8))
-            addView(modeSubtitle, margin(top = 2, bottom = 12))
+            addView(label("При загрузке и пробуждении", 18, BLACK, true), margin(top = 8))
+            addView(label("Приветствие не чаще раза в час", 13, Color.rgb(77, 38, 8)), margin(top = 2, bottom = 12))
             addView(label("ЗАДЕРЖКА ПЕРЕД ПРИВЕТСТВИЕМ", 11, Color.rgb(92, 43, 8), true))
             addView(delay, margin(top = 4))
         }, margin(bottom = 10))
 
-        bluetoothPermission = action("Разрешить Bluetooth", DARK, Color.WHITE) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (preferences(this).getBoolean("bluetooth_denied", false) && !shouldShowRequestPermissionRationale(Manifest.permission.BLUETOOTH_CONNECT)) {
-                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-                } else requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), BLUETOOTH_REQUEST)
-            }
-        }
-        deviceSpinner = Spinner(this).apply {
-            onItemSelectedListener = simpleSelection { position ->
-                devices.getOrNull(position)?.let {
-                    if (prefs.getString(KEY_BLUETOOTH_ADDRESS, null) != it.address) {
-                        prefs.edit().putString(KEY_BLUETOOTH_ADDRESS, it.address).apply()
-                        WelcomeService.start(this@MainActivity)
-                    }
-                    updateBluetoothStatus()
-                }
-            }
-        }
-        bluetoothStatus = label("", 15, BLACK, true)
-        bluetoothCard = card(YELLOW) {
-            addView(label("BLUETOOTH", 11, Color.rgb(91, 73, 0), true))
-            addView(label("Выберите телефон для отслеживания подключения", 15, BLACK, true), margin(top = 7, bottom = 8))
-            addView(bluetoothPermission)
-            addView(deviceSpinner, margin(top = 8))
-            addView(bluetoothStatus, margin(top = 8))
-            addView(action("Обновить список устройств", Color.TRANSPARENT, BLACK) { loadDevices() }, margin(top = 4))
-        }
-        settingsColumn.addView(bluetoothCard, margin(bottom = 10))
-
         audioColumn.addView(card(CYAN) {
             addView(label("АУДИО-СЦЕНАРИИ", 11, Color.rgb(44, 83, 86), true))
             addView(label("Утро • день • вечер • ночь", 18, BLACK, true), margin(top = 7))
-            addView(label("Приветствия, Bluetooth и 37 диагностических сообщений", 13, Color.rgb(30, 63, 67)), margin(top = 4))
+            addView(label("Приветствия и 37 диагностических сообщений", 13, Color.rgb(30, 63, 67)), margin(top = 4))
         }, margin(bottom = 10))
 
         audioColumn.addView(action("▶  Проверить фразу для текущего времени", GREEN, Color.WHITE) {
@@ -204,24 +139,8 @@ class MainActivity : Activity() {
         updateColumn.addView(updateButton)
         checkButton.isEnabled = BuildConfig.UPDATE_URL.isNotBlank()
 
-        fun refreshMode() {
-            val bluetooth = mode.isChecked
-            mode.text = if (bluetooth) "Запуск по Bluetooth" else "После включения магнитолы"
-            modeSubtitle.text = if (bluetooth) "Ожидание подключения выбранного телефона" else "Приветствие после загрузки Android"
-            bluetoothCard.visibility = if (bluetooth) View.VISIBLE else View.GONE
-            prefs.edit().putBoolean(KEY_BLUETOOTH_MODE, bluetooth).apply()
-            WelcomeService.start(this@MainActivity)
-        }
-        mode.setOnCheckedChangeListener { _, _ -> refreshMode() }
         setContentView(scroll)
-        val filter = IntentFilter().apply {
-            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
-            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
-            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
-        }
-        registerReceiver(bluetoothReceiver, filter)
-        refreshMode()
-        loadDevices()
+        WelcomeService.start(this)
         if (BuildConfig.UPDATE_URL.isNotBlank() && System.currentTimeMillis() - prefs.getLong("last_update_check", 0) >= 24 * 60 * 60 * 1000L) checkUpdates()
     }
 
@@ -286,86 +205,11 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         logView.text = preferences(this).getString(KEY_LOG, "")?.ifBlank { "Пока нет событий" }
-        loadDevices()
-    }
-
-    override fun onDestroy() {
-        profileGeneration++
-        unregisterReceiver(bluetoothReceiver)
-        super.onDestroy()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == BLUETOOTH_REQUEST) {
-            preferences(this).edit().putBoolean("bluetooth_denied", grantResults.isEmpty() || grantResults[0] != PackageManager.PERMISSION_GRANTED).apply()
-            loadDevices()
-            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) WelcomeService.start(this)
-        }
-    }
-
-    private fun loadDevices() {
-        profileGeneration++
-        val generation = profileGeneration
-        connectedAddresses.clear()
-        profilesChecked = 0
-        profileCheckTimedOut = false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            devices = emptyList()
-            bluetoothPermission.visibility = View.VISIBLE
-            bluetoothPermission.text = if (preferences(this).getBoolean("bluetooth_denied", false) && !shouldShowRequestPermissionRationale(Manifest.permission.BLUETOOTH_CONNECT)) "Открыть разрешения приложения" else "Разрешить Bluetooth"
-            deviceSpinner.visibility = View.GONE
-            bluetoothStatus.text = "Для выбора телефона разрешите доступ к устройствам поблизости"
-            deviceSpinner.adapter = spinnerAdapter(listOf("Разрешите Bluetooth"))
-            return
-        }
-        bluetoothPermission.visibility = View.GONE
-        deviceSpinner.visibility = View.VISIBLE
-        val adapter = BluetoothAdapter.getDefaultAdapter()
-        if (adapter == null || !adapter.isEnabled) {
-            devices = emptyList()
-            deviceSpinner.adapter = spinnerAdapter(listOf("Bluetooth выключен или недоступен"))
-            bluetoothStatus.text = "Включите Bluetooth в настройках магнитолы"
-            return
-        }
-        devices = adapter.bondedDevices?.sortedBy { it.name ?: it.address }.orEmpty()
-        val labels = devices.map { "${it.name ?: "Без имени"} (${it.address})" }.ifEmpty { listOf("Нет сопряжённых устройств") }
-        deviceSpinner.adapter = spinnerAdapter(labels)
-        val selected = preferences(this).getString(KEY_BLUETOOTH_ADDRESS, null)
-        deviceSpinner.setSelection(devices.indexOfFirst { it.address == selected }.coerceAtLeast(0))
-        updateBluetoothStatus()
-        for (profile in listOf(BluetoothProfile.HEADSET, BluetoothProfile.A2DP)) {
-            adapter.getProfileProxy(this, object : BluetoothProfile.ServiceListener {
-                override fun onServiceConnected(type: Int, proxy: BluetoothProfile) {
-                    if (generation == profileGeneration && !isFinishing && !isDestroyed) {
-                        try {
-                            connectedAddresses.addAll(proxy.connectedDevices.map { it.address })
-                            profilesChecked++
-                            updateBluetoothStatus()
-                        } catch (_: SecurityException) { bluetoothStatus.text = "Нет доступа к состоянию Bluetooth" }
-                    }
-                    adapter.closeProfileProxy(type, proxy)
-                }
-                override fun onServiceDisconnected(type: Int) = Unit
-            }, profile)
-        }
-        Handler(Looper.getMainLooper()).postDelayed({
-            if (generation == profileGeneration && !isFinishing && !isDestroyed && profilesChecked < 2) {
-                profileCheckTimedOut = true
-                updateBluetoothStatus()
-            }
-        }, 3000)
-    }
-
-    private fun updateBluetoothStatus() {
-        val device = devices.getOrNull(deviceSpinner.selectedItemPosition)
-        bluetoothStatus.text = when {
-            device == null -> "Сопрягите телефон в настройках Bluetooth магнитолы"
-            device.address in connectedAddresses -> "${device.name ?: "Устройство"}: подключено"
-            profilesChecked >= 2 -> "${device.name ?: "Устройство"}: не подключено по проверенным профилям"
-            profileCheckTimedOut -> "${device.name ?: "Устройство"}: состояние недоступно"
-            else -> "Проверяем состояние: ${device.name ?: "устройство"}"
-        }
+        if (requestCode == PHONE_REQUEST) WelcomeService.start(this)
     }
 
     private fun action(text: String, color: Int, textColor: Int, onClick: () -> Unit) = Button(this).apply {
@@ -422,11 +266,9 @@ class MainActivity : Activity() {
         private const val BLACK = 0xFF090909.toInt()
         private const val DARK = 0xFF202020.toInt()
         private const val ORANGE = 0xFFFF5A0A.toInt()
-        private const val YELLOW = 0xFFF8BA00.toInt()
         private const val CYAN = 0xFFB9E4E4.toInt()
         private const val GREEN = 0xFF005239.toInt()
         private const val MUTED = 0xFFB5B1AD.toInt()
-        private const val BLUETOOTH_REQUEST = 1
         private const val PHONE_REQUEST = 2
     }
 }

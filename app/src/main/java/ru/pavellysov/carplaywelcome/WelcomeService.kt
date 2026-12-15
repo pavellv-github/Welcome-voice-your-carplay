@@ -5,9 +5,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -21,21 +18,20 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import java.time.LocalDateTime
 import java.time.LocalTime
 
-const val KEY_BLUETOOTH_MODE = "bluetooth_mode"
-const val KEY_BLUETOOTH_ADDRESS = "bluetooth_address"
 const val KEY_CONFIGURED = "configured"
 const val KEY_DELAY_MINUTES = "delay_minutes"
 const val KEY_LOG = "log"
-const val KEY_BLUETOOTH_GREETING_PLAYED = "bluetooth_greeting_played"
 const val KEY_LAST_DIAGNOSTIC = "last_diagnostic"
 const val KEY_LAST_DIAGNOSTIC_AT = "last_diagnostic_at"
 
+private const val KEY_LAST_GREETING_AT = "last_greeting_at"
 private const val CHANNEL_ID = "monitoring"
 private const val NOTIFICATION_ID = 1
 
@@ -45,89 +41,67 @@ class WelcomeService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val audioManager by lazy { getSystemService(AudioManager::class.java) }
     private var pending: Sound? = null
-    private var pendingFromBluetooth = false
+    private var pendingAutomatic = false
     private var phoneIdle = true
     private var telephonyCallback: TelephonyCallback? = null
     @Suppress("DEPRECATION") private var phoneStateListener: PhoneStateListener? = null
-    private var receiverRegistered = false
-    private var monitorGeneration = 0
-    private var screenReceiverRegistered = false
-    private var asleep = false
+    private val powerManager by lazy { getSystemService(PowerManager::class.java) }
+    private var monitoringStarted = false
+
+    private val playAfterDelay = Runnable {
+        if (powerManager.isInteractive && automaticGreetingAllowed()) {
+            playWhenCallEnds(greetingFor(LocalTime.now()), automatic = true)
+        }
+    }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
-                    asleep = true
-                    handler.removeCallbacks(playAfterDelay)
-                    scheduledSound = null
-                    scheduledFromBluetooth = false
-                    monitorGeneration++
+                    cancelAutomaticGreeting()
                     log("Магнитола перешла в неактивное состояние")
                 }
-                Intent.ACTION_SCREEN_ON -> if (asleep) {
-                    asleep = false
+                Intent.ACTION_SCREEN_ON -> {
                     log("Магнитола активна: запуск сценария")
-                    startForConfiguredMode()
+                    scheduleAutomaticGreeting()
                 }
             }
         }
     }
 
-    private var scheduledSound: Sound? = null
-    private var scheduledFromBluetooth = false
-    private val playAfterDelay = Runnable {
-        scheduledSound?.let { playWhenCallEnds(it, scheduledFromBluetooth) }
-        scheduledSound = null
-        scheduledFromBluetooth = false
-    }
-    private val bluetoothReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
-            if (device.address != preferences(this@WelcomeService).getString(KEY_BLUETOOTH_ADDRESS, null)) return
-            when (intent.action) {
-                BluetoothDevice.ACTION_ACL_CONNECTED -> {
-                    if (asleep) return
-                    scheduleBluetoothGreeting()
-                    log("Подключено Bluetooth-устройство: ${device.address}; ожидание ${delayMinutes()} мин. (${scheduledSound!!.rawName})")
-                }
-                BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
-                    handler.removeCallbacks(playAfterDelay)
-                    scheduledSound = null
-                    scheduledFromBluetooth = false
-                    log("Отключено Bluetooth-устройство: ${device.address}")
-                }
-            }
+    override fun onCreate() {
+        super.onCreate()
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
         }
+        registerReceiver(screenReceiver, filter)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, notification())
-        if (!screenReceiverRegistered) {
-            val filter = IntentFilter().apply {
-                addAction(Intent.ACTION_SCREEN_OFF)
-                addAction(Intent.ACTION_SCREEN_ON)
-            }
-            registerReceiver(screenReceiver, filter)
-            screenReceiverRegistered = true
-        }
         registerPhoneListener()
         when (intent?.action) {
             ACTION_TEST -> playWhenCallEnds(greetingFor(LocalTime.now()))
             ACTION_DIAGNOSTIC -> intent.getStringExtra(EXTRA_DIAGNOSTIC)?.let { name ->
                 DiagnosticEvent.values().firstOrNull { it.name == name }?.let(::playDiagnostic)
             }
-            else -> startForConfiguredMode()
+            ACTION_BOOT, ACTION_DELAY_CHANGED -> {
+                monitoringStarted = true
+                scheduleAutomaticGreeting()
+            }
+            else -> if (!monitoringStarted) {
+                monitoringStarted = true
+                scheduleAutomaticGreeting()
+            }
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
-        monitorGeneration++
-        if (screenReceiverRegistered) unregisterReceiver(screenReceiver)
-        unregisterBluetoothReceiver()
+        unregisterReceiver(screenReceiver)
         val manager = getSystemService(TelephonyManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) telephonyCallback?.let(manager::unregisterTelephonyCallback)
         else phoneStateListener?.let { manager.listen(it, PhoneStateListener.LISTEN_NONE) }
@@ -136,74 +110,30 @@ class WelcomeService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun startForConfiguredMode() {
-        monitorGeneration++
+    private fun automaticGreetingAllowed() = canPlayAutomaticGreeting(
+        preferences(this).getLong(KEY_LAST_GREETING_AT, 0L),
+        System.currentTimeMillis()
+    )
+
+    private fun cancelAutomaticGreeting() {
         handler.removeCallbacks(playAfterDelay)
-        scheduledSound = null
-        scheduledFromBluetooth = false
-        if (preferences(this).getBoolean(KEY_BLUETOOTH_MODE, true)) {
-            startBluetoothMonitoring()
-        } else {
-            unregisterBluetoothReceiver()
-            scheduledSound = greetingFor(LocalTime.now())
-            scheduledFromBluetooth = false
-            handler.postDelayed(playAfterDelay, delayMillis())
-            log("Запуск по таймеру: ожидание ${delayMinutes()} мин.")
+        if (pendingAutomatic) {
+            pending = null
+            pendingAutomatic = false
         }
     }
 
-    private fun startBluetoothMonitoring() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            log("Нет разрешения Bluetooth")
+    private fun scheduleAutomaticGreeting() {
+        cancelAutomaticGreeting()
+        if (!powerManager.isInteractive) return
+        if (!automaticGreetingAllowed()) {
+            log("Приветствие пропущено: с последнего запуска прошло меньше часа")
             return
         }
-        if (preferences(this).getString(KEY_BLUETOOTH_ADDRESS, null) == null) {
-            log("Не выбрано Bluetooth-устройство")
-            return
-        }
-        if (!receiverRegistered) {
-            val filter = IntentFilter().apply {
-                addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
-                addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) registerReceiver(bluetoothReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            else registerReceiver(bluetoothReceiver, filter)
-            receiverRegistered = true
-        }
-        log("Ожидание Bluetooth-устройства")
-        val generation = monitorGeneration
-        val adapter = BluetoothAdapter.getDefaultAdapter() ?: return
-        for (profile in listOf(BluetoothProfile.HEADSET, BluetoothProfile.A2DP)) {
-            adapter.getProfileProxy(this, object : BluetoothProfile.ServiceListener {
-                override fun onServiceConnected(type: Int, proxy: BluetoothProfile) {
-                    if (generation == monitorGeneration && scheduledSound == null &&
-                        proxy.connectedDevices.any { it.address == preferences(this@WelcomeService).getString(KEY_BLUETOOTH_ADDRESS, null) }) {
-                        scheduleBluetoothGreeting()
-                        log("Выбранное устройство уже подключено; ожидание ${delayMinutes()} мин.")
-                    }
-                    adapter.closeProfileProxy(type, proxy)
-                }
-                override fun onServiceDisconnected(type: Int) = Unit
-            }, profile)
-        }
+        val minutes = preferences(this).getInt(KEY_DELAY_MINUTES, 1)
+        handler.postDelayed(playAfterDelay, minutes * 60_000L)
+        log("Запуск по таймеру: ожидание $minutes мин.")
     }
-
-    private fun scheduleBluetoothGreeting() {
-        handler.removeCallbacks(playAfterDelay)
-        scheduledSound = if (preferences(this).getBoolean(KEY_BLUETOOTH_GREETING_PLAYED, false)) Sound.RESTORED else greetingFor(LocalTime.now())
-        scheduledFromBluetooth = true
-        handler.postDelayed(playAfterDelay, delayMillis())
-    }
-
-    private fun unregisterBluetoothReceiver() {
-        if (receiverRegistered) {
-            unregisterReceiver(bluetoothReceiver)
-            receiverRegistered = false
-        }
-    }
-
-    private fun delayMinutes() = preferences(this).getInt(KEY_DELAY_MINUTES, 1)
-    private fun delayMillis() = delayMinutes() * 60_000L
 
     private fun registerPhoneListener() {
         if (checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) return
@@ -229,17 +159,21 @@ class WelcomeService : Service() {
     private fun onPhoneStateChanged(state: Int) {
         phoneIdle = state == TelephonyManager.CALL_STATE_IDLE
         if (phoneIdle) pending?.let { sound ->
-            val fromBluetooth = pendingFromBluetooth
+            val automatic = pendingAutomatic
             pending = null
-            pendingFromBluetooth = false
-            play(sound, fromBluetooth)
+            pendingAutomatic = false
+            play(sound, automatic)
         }
     }
 
-    private fun playWhenCallEnds(sound: Sound, fromBluetooth: Boolean = false) {
-        if (phoneIdle) play(sound, fromBluetooth) else {
+    private fun playWhenCallEnds(sound: Sound, automatic: Boolean = false) {
+        if (automatic && pending != null && !pendingAutomatic) {
+            log("Приветствие пропущено: другая фраза ждёт завершения звонка")
+            return
+        }
+        if (phoneIdle) play(sound, automatic) else {
             pending = sound
-            pendingFromBluetooth = fromBluetooth
+            pendingAutomatic = automatic
             log("Фраза ждёт завершения звонка")
         }
     }
@@ -259,7 +193,8 @@ class WelcomeService : Service() {
         playWhenCallEnds(event.sound)
     }
 
-    private fun play(sound: Sound, fromBluetooth: Boolean) {
+    private fun play(sound: Sound, automatic: Boolean) {
+        if (automatic && (!powerManager.isInteractive || !automaticGreetingAllowed())) return
         val resource = resources.getIdentifier(sound.rawName, "raw", packageName)
         val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
@@ -286,10 +221,13 @@ class WelcomeService : Service() {
             setOnCompletionListener { player ->
                 player.release()
                 audioManager.abandonAudioFocusRequest(request)
-                if (fromBluetooth && sound != Sound.RESTORED) preferences(this@WelcomeService).edit().putBoolean(KEY_BLUETOOTH_GREETING_PLAYED, true).apply()
                 log("Воспроизведено: ${sound.rawName}")
             }
             start()
+            if (automatic) {
+                preferences(this@WelcomeService).edit()
+                    .putLong(KEY_LAST_GREETING_AT, System.currentTimeMillis()).apply()
+            }
             log("Начато: ${sound.rawName}; аудиовыход: ${routedDevice?.productName ?: "не определён"}")
         }
     }
@@ -303,7 +241,7 @@ class WelcomeService : Service() {
     private fun notification(): Notification = Notification.Builder(this, CHANNEL_ID)
         .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
         .setContentTitle("AI イゴール включён")
-        .setContentText(if (preferences(this).getBoolean(KEY_BLUETOOTH_MODE, true)) "Ожидание Bluetooth" else "Ожидание запуска магнитолы")
+        .setContentText("Автоматическое приветствие включено")
         .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
         .build()
 
@@ -315,6 +253,7 @@ class WelcomeService : Service() {
 
     companion object {
         const val ACTION_BOOT = "ru.pavellysov.carplaywelcome.BOOT"
+        const val ACTION_DELAY_CHANGED = "ru.pavellysov.carplaywelcome.DELAY_CHANGED"
         const val ACTION_TEST = "ru.pavellysov.carplaywelcome.TEST"
         const val ACTION_DIAGNOSTIC = "ru.pavellysov.carplaywelcome.DIAGNOSTIC"
         const val EXTRA_DIAGNOSTIC = "diagnostic"

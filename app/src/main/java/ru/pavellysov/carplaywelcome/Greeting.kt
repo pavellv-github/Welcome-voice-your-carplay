@@ -7,7 +7,6 @@ enum class Sound(val rawName: String) {
     DAY("greeting_day"),
     EVENING("greeting_evening"),
     NIGHT("greeting_night"),
-    RESTORED("connection_restored"),
     VEHICLE_WELCOME("vehicle_welcome"),
     DIAGNOSTICS_START("diagnostics_start"),
     DIAGNOSTICS_OK("diagnostics_ok"),
@@ -48,8 +47,13 @@ enum class Sound(val rawName: String) {
 }
 
 fun greetingFor(time: LocalTime): Sound = when {
-    time >= LocalTime.of(6, 0) && time <= LocalTime.of(12, 0) -> Sound.MORNING
-    time >= LocalTime.of(12, 1) && time <= LocalTime.of(17, 0) -> Sound.DAY
-    time >= LocalTime.of(17, 1) && time <= LocalTime.of(23, 0) -> Sound.EVENING
+    time >= LocalTime.of(6, 0) && time < LocalTime.of(12, 1) -> Sound.MORNING
+    time >= LocalTime.of(12, 1) && time < LocalTime.of(17, 1) -> Sound.DAY
+    time >= LocalTime.of(17, 1) && time < LocalTime.of(23, 1) -> Sound.EVENING
     else -> Sound.NIGHT
 }
+
+private const val GREETING_INTERVAL_MS = 60 * 60_000L
+
+internal fun canPlayAutomaticGreeting(lastPlayedAt: Long, now: Long): Boolean =
+    lastPlayedAt == 0L || now - lastPlayedAt >= GREETING_INTERVAL_MS
