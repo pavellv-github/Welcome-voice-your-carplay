@@ -228,7 +228,8 @@ class WelcomeService : Service() {
                 preferences(this@WelcomeService).edit()
                     .putLong(KEY_LAST_GREETING_AT, System.currentTimeMillis()).apply()
             }
-            log("Начато: ${sound.rawName}; аудиовыход: ${routedDevice?.productName ?: "не определён"}")
+            val routeName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) routedDevice?.productName else null
+            log("Начато: ${sound.rawName}; аудиовыход: ${routeName ?: "не определён"}")
         }
     }
 

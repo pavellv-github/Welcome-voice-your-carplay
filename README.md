@@ -86,3 +86,25 @@ export ANDROID_KEY_PASSWORD='…'
 ```
 
 `versionCode` каждого публикуемого выпуска должен быть больше предыдущего и установленного на устройстве. Без переменных подписи Gradle создаёт неподписанный release APK; его нельзя устанавливать. CI проверяет приложение и собирает неподписанный кандидат; сервер подписывает его ключом, который остаётся на сервере. Подготовка WSL, приватного HTTPS, подписи, обновлений и восстановления описана в [инструкции деплоя](deploy/README.md).
+
+## Сопровождение
+
+Это нативное Android-приложение на Kotlin: архитектура разделяет экран
+(`MainActivity`), фоновые сценарии (`WelcomeService`, `BootReceiver`),
+чистые правила (`Greeting`, `DiagnosticEvent`) и обновления (`Updates`).
+Цвета экрана и системных панелей берутся из `res/values/colors.xml`. FSD,
+TypeScript, ESLint и Stylelint здесь не нужны: используются Android Lint
+и Kotlin/JVM-тесты. Новую логику отделяйте от Activity и Service, чтобы её
+можно было проверить без магнитолы.
+
+Проверки перед коммитом (JDK 17, Android SDK 33):
+
+```bash
+./gradlew :app:lintDebug :app:testDebugUnitTest :app:assembleDebug
+python3 -m unittest discover -s tests
+```
+
+GitHub Actions выполняет эти проверки на PR и в `main`, публикует debug APK;
+сборка unsigned-кандидата остаётся отдельным условным шагом для `main`.
+Название PR (и коммиты) пишите в формате Conventional Commits:
+`fix(audio): handle playback failure` или `chore(ci): enable Android lint`.

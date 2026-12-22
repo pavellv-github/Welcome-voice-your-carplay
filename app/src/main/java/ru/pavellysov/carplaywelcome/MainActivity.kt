@@ -34,13 +34,13 @@ class MainActivity : Activity() {
         prefs.edit().putBoolean(KEY_CONFIGURED, true).apply()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(BLACK)
+            setBackgroundColor(getColor(R.color.surface_background))
             setPadding(dp(16), dp(18), dp(16), dp(24))
         }
-        val scroll = ScrollView(this).apply { isFillViewport = true; setBackgroundColor(BLACK); addView(root) }
+        val scroll = ScrollView(this).apply { isFillViewport = true; setBackgroundColor(getColor(R.color.surface_background)); addView(root) }
 
         root.addView(label("AI イゴール", 28, Color.WHITE, true))
-        root.addView(label("Голосовой ассистент магнитолы", 14, MUTED), margin(top = 2, bottom = 18))
+        root.addView(label("Голосовой ассистент магнитолы", 14, getColor(R.color.text_muted)), margin(top = 2, bottom = 18))
 
         val columns = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -54,17 +54,17 @@ class MainActivity : Activity() {
         val pages = listOf(settingsColumn, audioColumn, logColumn, updateColumn)
         val tabButtons = mutableListOf<Button>()
         listOf("Настройки", "Проверка", "Журнал", "Обновления").forEachIndexed { index, title ->
-            val button = action(title, DARK, Color.WHITE) {
+            val button = action(title, getColor(R.color.surface_control), Color.WHITE) {
                 pages.forEachIndexed { pageIndex, page -> page.visibility = if (index == pageIndex) View.VISIBLE else View.GONE }
                 tabButtons.forEachIndexed { buttonIndex, tab ->
-                    tab.background = rounded(if (index == buttonIndex) ORANGE else DARK)
-                    tab.setTextColor(if (index == buttonIndex) BLACK else Color.WHITE)
+                    tab.background = rounded(if (index == buttonIndex) getColor(R.color.accent) else getColor(R.color.surface_control))
+                    tab.setTextColor(if (index == buttonIndex) getColor(R.color.surface_background) else Color.WHITE)
                     tab.isSelected = index == buttonIndex
                 }
                 if (index == 2) logView.text = preferences(this).getString(KEY_LOG, "")?.ifBlank { "Пока нет событий" }
                 scroll.smoothScrollTo(0, 0)
             }
-            if (index == 0) { button.background = rounded(ORANGE); button.setTextColor(BLACK); button.isSelected = true }
+            if (index == 0) { button.background = rounded(getColor(R.color.accent)); button.setTextColor(getColor(R.color.surface_background)); button.isSelected = true }
             tabButtons.add(button)
             tabs.addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
         }
@@ -86,38 +86,38 @@ class MainActivity : Activity() {
                 }
             }
         }
-        settingsColumn.addView(card(ORANGE) {
-            addView(label("СЦЕНАРИЙ ЗАПУСКА", 11, Color.rgb(92, 43, 8), true))
-            addView(label("При загрузке и пробуждении", 18, BLACK, true), margin(top = 8))
-            addView(label("Приветствие не чаще раза в час", 13, Color.rgb(77, 38, 8)), margin(top = 2, bottom = 12))
-            addView(label("ЗАДЕРЖКА ПЕРЕД ПРИВЕТСТВИЕМ", 11, Color.rgb(92, 43, 8), true))
+        settingsColumn.addView(card(getColor(R.color.accent)) {
+            addView(label("СЦЕНАРИЙ ЗАПУСКА", 11, getColor(R.color.text_warm_heading), true))
+            addView(label("При загрузке и пробуждении", 18, getColor(R.color.surface_background), true), margin(top = 8))
+            addView(label("Приветствие не чаще раза в час", 13, getColor(R.color.text_warm_body)), margin(top = 2, bottom = 12))
+            addView(label("ЗАДЕРЖКА ПЕРЕД ПРИВЕТСТВИЕМ", 11, getColor(R.color.text_warm_heading), true))
             addView(delay, margin(top = 4))
         }, margin(bottom = 10))
 
-        audioColumn.addView(card(CYAN) {
-            addView(label("АУДИО-СЦЕНАРИИ", 11, Color.rgb(44, 83, 86), true))
-            addView(label("Утро • день • вечер • ночь", 18, BLACK, true), margin(top = 7))
-            addView(label("Приветствия и 37 диагностических сообщений", 13, Color.rgb(30, 63, 67)), margin(top = 4))
+        audioColumn.addView(card(getColor(R.color.surface_audio)) {
+            addView(label("АУДИО-СЦЕНАРИИ", 11, getColor(R.color.text_cool_heading), true))
+            addView(label("Утро • день • вечер • ночь", 18, getColor(R.color.surface_background), true), margin(top = 7))
+            addView(label("Приветствия и 37 диагностических сообщений", 13, getColor(R.color.text_cool_body)), margin(top = 4))
         }, margin(bottom = 10))
 
-        audioColumn.addView(action("▶  Проверить фразу для текущего времени", GREEN, Color.WHITE) {
+        audioColumn.addView(action("▶  Проверить фразу для текущего времени", getColor(R.color.action_primary), Color.WHITE) {
             WelcomeService.start(this@MainActivity, WelcomeService.ACTION_TEST)
         }, margin(bottom = 10))
-        audioColumn.addView(action("Проверить предупреждение о перегреве", DARK, Color.WHITE) {
+        audioColumn.addView(action("Проверить предупреждение о перегреве", getColor(R.color.surface_control), Color.WHITE) {
             WelcomeService.startDiagnostic(this@MainActivity, DiagnosticEvent.ENGINE_OVERHEAT)
         }, margin(bottom = 10))
         val diagnosticScenario = Spinner(this).apply {
             adapter = spinnerAdapter(DiagnosticEvent.values().map { "[${it.severity}] ${it.sound.rawName}" })
         }
-        audioColumn.addView(card(CYAN) {
-            addView(label("ТЕСТ ДИАГНОСТИКИ", 11, Color.rgb(44, 83, 86), true))
-            addView(label("Выберите и прослушайте любую локальную дорожку", 15, BLACK, true), margin(top = 7, bottom = 8))
+        audioColumn.addView(card(getColor(R.color.surface_audio)) {
+            addView(label("ТЕСТ ДИАГНОСТИКИ", 11, getColor(R.color.text_cool_heading), true))
+            addView(label("Выберите и прослушайте любую локальную дорожку", 15, getColor(R.color.surface_background), true), margin(top = 7, bottom = 8))
             addView(diagnosticScenario)
-            addView(action("▶  Прослушать выбранный сценарий", Color.TRANSPARENT, BLACK) {
+            addView(action("▶  Прослушать выбранный сценарий", Color.TRANSPARENT, getColor(R.color.surface_background)) {
                 WelcomeService.startDiagnostic(this@MainActivity, DiagnosticEvent.values()[diagnosticScenario.selectedItemPosition])
             }, margin(top = 4))
         }, margin(bottom = 10))
-        settingsColumn.addView(action("Разрешить ожидание звонка и уведомления", DARK, Color.WHITE) {
+        settingsColumn.addView(action("Разрешить ожидание звонка и уведомления", getColor(R.color.surface_control), Color.WHITE) {
             val permissions = mutableListOf(Manifest.permission.READ_PHONE_STATE)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) permissions += Manifest.permission.POST_NOTIFICATIONS
             requestPermissions(permissions.toTypedArray(), PHONE_REQUEST)
@@ -125,14 +125,14 @@ class MainActivity : Activity() {
 
         logView = label("Пока нет событий", 13, Color.WHITE).apply {
             setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = rounded(DARK)
+            background = rounded(getColor(R.color.surface_control))
         }
-        logColumn.addView(label("ЖУРНАЛ", 15, MUTED, true), margin(top = 4, bottom = 5))
+        logColumn.addView(label("ЖУРНАЛ", 15, getColor(R.color.text_muted), true), margin(top = 4, bottom = 5))
         logColumn.addView(logView)
 
         updateStatus = label(if (BuildConfig.UPDATE_URL.isBlank()) "Адрес сервера обновлений не настроен" else "Проверка ещё не выполнялась", 14, Color.WHITE)
-        checkButton = action("Проверить обновления", DARK, Color.WHITE) { checkUpdates() }
-        updateButton = action("Скачать и установить", GREEN, Color.WHITE) { installUpdate() }.apply { visibility = View.GONE }
+        checkButton = action("Проверить обновления", getColor(R.color.surface_control), Color.WHITE) { checkUpdates() }
+        updateButton = action("Скачать и установить", getColor(R.color.action_primary), Color.WHITE) { installUpdate() }.apply { visibility = View.GONE }
         updateColumn.addView(label("Установлена версия ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", 15, Color.WHITE, true), margin(bottom = 10))
         updateColumn.addView(updateStatus, margin(bottom = 10))
         updateColumn.addView(checkButton, margin(bottom = 10))
@@ -225,7 +225,7 @@ class MainActivity : Activity() {
 
     private fun spinnerAdapter(items: List<String>) = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, items) {
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
-            super.getView(position, convertView, parent).also { (it as TextView).apply { setTextColor(BLACK); textSize = 19f } }
+            super.getView(position, convertView, parent).also { (it as TextView).apply { setTextColor(getColor(R.color.surface_background)); textSize = 19f } }
 
         override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View =
             super.getDropDownView(position, convertView, parent).also { (it as TextView).textSize = 19f }
@@ -263,12 +263,6 @@ class MainActivity : Activity() {
     }
 
     companion object {
-        private const val BLACK = 0xFF090909.toInt()
-        private const val DARK = 0xFF202020.toInt()
-        private const val ORANGE = 0xFFFF5A0A.toInt()
-        private const val CYAN = 0xFFB9E4E4.toInt()
-        private const val GREEN = 0xFF005239.toInt()
-        private const val MUTED = 0xFFB5B1AD.toInt()
         private const val PHONE_REQUEST = 2
     }
 }
