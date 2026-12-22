@@ -1,0 +1,12 @@
+<resources>
+    <color name="surface_background">#090909</color>
+    <color name="surface_control">#202020</color>
+    <color name="accent">#FF5A0A</color>
+    <color name="surface_audio">#B9E4E4</color>
+    <color name="action_primary">#005239</color>
+    <color name="text_muted">#B5B1AD</color>
+    <color name="text_warm_heading">#5C2B08</color>
+    <color name="text_warm_body">#4D2608</color>
+    <color name="text_cool_heading">#2C5356</color>
+    <color name="text_cool_body">#1E3F43</color>
+</resources>

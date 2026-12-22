@@ -1,5 +1,6 @@
 package ru.pavellysov.carplaywelcome
 
+import java.io.File
 import java.time.LocalTime
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -25,5 +26,13 @@ class GreetingTest {
         assertFalse(canPlayAutomaticGreeting(lastPlayedAt, lastPlayedAt + 3_599_999L))
         assertTrue(canPlayAutomaticGreeting(lastPlayedAt, lastPlayedAt + 3_600_000L))
         assertFalse(canPlayAutomaticGreeting(lastPlayedAt, lastPlayedAt - 1L))
+    }
+    @Test fun `every declared sound is a unique packaged asset`() {
+        val rawDirectory = File("src/main/res/raw")
+        val packaged = requireNotNull(rawDirectory.listFiles()).filter { it.isFile && it.length() > 0 }
+            .map { it.nameWithoutExtension }
+        val declared = Sound.values().map { it.rawName }
+        assertEquals(declared.size, declared.toSet().size)
+        assertTrue(packaged.containsAll(declared), "Missing packaged audio: ${declared - packaged.toSet()}")
     }
 }
